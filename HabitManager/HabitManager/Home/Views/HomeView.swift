@@ -1,3 +1,4 @@
+
 //
 //  HomeView.swift
 //  HabitManager
@@ -5,11 +6,16 @@
 //  Created by Aryan Pradhan on 30/11/2026.
 //
 
-
 import SwiftUI
 
 struct HomeView: View {
+
     @EnvironmentObject var auth: AuthViewModel
+
+    // Retrieve the user's HabitManager profile.
+
+    @StateObject private var profileViewModel = ProfileViewModel()
+
     var body: some View {
 
         NavigationStack {
@@ -20,79 +26,93 @@ struct HomeView: View {
 
                 if let user = auth.currentUser {
 
-                    //Profile Picture
+                    if profileViewModel.isLoading {
 
-                    if let photoURL = user.photoURL,
-                       let url = URL(string: photoURL) {
+                        ProgressView("Loading profile...")
 
-                        AsyncImage(url: url) { image in
+                    } else if let profile = profileViewModel.profile {
 
-                            image
-                                .resizable()
-                                .scaledToFill()
+                        // Profile Picture
 
-                        } placeholder: {
+                        profileImage(profile)
 
-                            Image(
-                                systemName: "person.crop.circle.fill"
-                            )
-                            .resizable()
-                            .foregroundStyle(.blue)
+                        // User Information
+
+                        Text("Welcome, \(profile.name)!")
+                            .font(.title)
+                            .fontWeight(.bold)
+                            .multilineTextAlignment(.center)
+
+                        Text("@\(profile.username)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+
+                        if let email = user.email {
+
+                            Text(email)
+                                .foregroundStyle(.secondary)
 
                         }
-                        .frame(width: 100, height: 100)
-                        .clipShape(Circle())
+
+                        Text("Your habits will appear here.")
+                            .foregroundStyle(.secondary)
 
                     } else {
 
-                        Image(
-                            systemName: "person.crop.circle.fill"
-                        )
-                        .font(.system(size: 100))
-                        .foregroundStyle(.blue)
+                        Text("Unable to load your profile.")
+
+                        if !profileViewModel.errorMessage.isEmpty {
+
+                            Text(profileViewModel.errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .multilineTextAlignment(.center)
+
+                        }
+
+                        Button("Retry") {
+
+                            Task {
+
+                                await profileViewModel.loadProfile(
+                                    uid: user.id
+                                )
+
+                            }
+
+                        }
 
                     }
-
-                    //User Information
-
-                    Text("Welcome, \(user.name)!")
-                        .font(.title)
-                        .fontWeight(.bold)
-                        .multilineTextAlignment(.center)
-
-                    if let email = user.email {
-
-                        Text(email)
-                            .foregroundStyle(.secondary)
-
-                    }
-
-                    Text("Your habits will appear here.")
-                        .foregroundStyle(.secondary)
 
                 } else {
 
-                    Text("Unable to load your profile.")
+                    Text("Unable to load your account.")
 
                     Button("Retry") {
+
                         Task {
+
                             await auth.retryProfile()
+
                         }
+
                     }
+
                 }
 
                 Spacer()
 
-                //Error Message
+                // Error Message
 
                 if !auth.errorMessage.isEmpty {
 
                     Text(auth.errorMessage)
                         .font(.footnote)
                         .foregroundStyle(.red)
+
                 }
 
-                //Logout
+                // Logout
 
                 Button(role: .destructive) {
 
@@ -116,7 +136,25 @@ struct HomeView: View {
             .navigationTitle("HabitManager")
             .toolbar {
 
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+
+                    // Navigate to the user's profile.
+
+                    if let user = auth.currentUser {
+
+                        NavigationLink {
+
+                            ProfileView(uid: user.id)
+
+                        } label: {
+
+                            Image(systemName: "person.crop.circle")
+
+                        }
+
+                    }
+
+                    // Navigate to settings.
 
                     NavigationLink {
 
@@ -131,14 +169,112 @@ struct HomeView: View {
                 }
 
             }
+            .task(id: auth.currentUser?.id) {
+
+                // Load the latest profile whenever the
+                // homepage appears or the account changes.
+
+                if let user = auth.currentUser {
+
+                    await profileViewModel.loadProfile(
+                        uid: user.id
+                    )
+
+                }
+
+            }
 
         }
 
     }
 
-}
+    // Profile Picture
 
+    private func profileImage(
+        _ profile: UserProfile
+    ) -> some View {
 
-#Preview {
-    HomeView()
+        Group {
+
+            if let url = versionedImageURL(profile) {
+
+                AsyncImage(url: url) { phase in
+
+                    if let image = phase.image {
+
+                        image
+                            .resizable()
+                            .scaledToFill()
+
+                    } else {
+
+                        placeholderImage
+
+                    }
+
+                }
+
+            } else {
+
+                placeholderImage
+
+            }
+
+        }
+        .frame(width: 100, height: 100)
+        .clipShape(Circle())
+
+    }
+
+    // Default Profile Picture
+
+    private var placeholderImage: some View {
+
+        Image(systemName: "person.crop.circle.fill")
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(.green)
+
+    }
+
+    // Prevent outdated profile pictures from being cached.
+
+    private func versionedImageURL(
+        _ profile: UserProfile
+    ) -> URL? {
+
+        guard let imageURL = profile.profileImageURL,
+              var components = URLComponents(
+                  string: imageURL
+              ) else {
+
+            return nil
+
+        }
+
+        var queryItems = components.queryItems ?? []
+
+        queryItems.removeAll {
+
+            $0.name == "v"
+
+        }
+
+        queryItems.append(
+
+            URLQueryItem(
+                name: "v",
+                value: String(
+                    profile.updatedAt.timeIntervalSince1970
+                )
+            )
+
+        )
+
+        components.queryItems = queryItems
+
+        return components.url
+
+    }
+
 }

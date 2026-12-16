@@ -123,7 +123,8 @@ final class ProfileService {
     func createProfile(
         name: String,
         username: String,
-        bio: String
+        bio: String,
+        profileImageURL: String? = nil
     ) async throws {
 
         let uid = try authenticatedUID()
@@ -163,7 +164,7 @@ final class ProfileService {
             name: name,
             username: username,
             bio: bio,
-            profileImageURL: nil,
+            profileImageURL: profileImageURL,
             createdAt: now,
             updatedAt: now
         )
@@ -238,11 +239,12 @@ final class ProfileService {
     }
 
     //Update Profile
-
     func updateProfile(
         name: String,
         username: String,
-        bio: String
+        bio: String,
+        profileImageURL: String? = nil,
+        shouldUpdateImage: Bool = false
     ) async throws {
 
         let uid = try authenticatedUID()
@@ -331,13 +333,31 @@ final class ProfileService {
 
                 //Update public profile.
 
+                var updatedData: [String: Any] = [
+                    "name": name,
+                    "username": username,
+                    "bio": bio,
+                    "updatedAt": FieldValue.serverTimestamp()
+                ]
+
+                // Only modify the image field when requested.
+
+                if shouldUpdateImage {
+
+                    if let profileImageURL {
+
+                        updatedData["profileImageURL"] = profileImageURL
+
+                    } else {
+
+                        updatedData["profileImageURL"] = FieldValue.delete()
+
+                    }
+
+                }
+
                 transaction.updateData(
-                    [
-                        "name": name,
-                        "username": username,
-                        "bio": bio,
-                        "updatedAt": FieldValue.serverTimestamp()
-                    ],
+                    updatedData,
                     forDocument: profileRef
                 )
 

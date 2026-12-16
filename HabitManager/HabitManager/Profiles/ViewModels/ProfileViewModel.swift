@@ -16,7 +16,9 @@ final class ProfileViewModel: ObservableObject {
     @Published var name = ""
     @Published var username = ""
     @Published var bio = ""
-
+    @Published var selectedImageData: Data?
+    @Published var removeExistingImage = false
+    @Published private(set) var isUploadingImage = false
     @Published private(set) var profile: UserProfile?
 
     @Published private(set) var isLoading = false
@@ -30,6 +32,7 @@ final class ProfileViewModel: ObservableObject {
     //Private Properties
 
     private let profileService = ProfileService()
+    private let profileImageService = ProfileImageService()
 
     private var usernameCheckVersion = 0
 
@@ -69,6 +72,12 @@ final class ProfileViewModel: ObservableObject {
 
         username = ""
         bio = ""
+
+        // Reset profile picture state.
+
+        selectedImageData = nil
+        removeExistingImage = false
+        isUploadingImage = false
 
         usernameAvailable = nil
         errorMessage = ""
@@ -142,7 +151,6 @@ final class ProfileViewModel: ObservableObject {
     }
 
     //Create Profile
-
     func createProfile() async -> Bool {
 
         guard canSave else {
@@ -153,15 +161,36 @@ final class ProfileViewModel: ObservableObject {
         errorMessage = ""
 
         defer {
+
             isSaving = false
+            isUploadingImage = false
+
         }
 
+        var uploadedImageURL: String?
+
         do {
+
+            // Upload the optional profile picture.
+
+            if let imageData = selectedImageData {
+
+                isUploadingImage = true
+
+                uploadedImageURL = try await profileImageService
+                    .uploadProfileImage(imageData)
+
+                isUploadingImage = false
+
+            }
+
+            // Create the profile and reserve the username.
 
             try await profileService.createProfile(
                 name: name,
                 username: normalisedUsername,
-                bio: bio
+                bio: bio,
+                profileImageURL: uploadedImageURL
             )
 
             return true
@@ -169,6 +198,7 @@ final class ProfileViewModel: ObservableObject {
         } catch {
 
             errorMessage = error.localizedDescription
+
             usernameAvailable = nil
 
             return false
@@ -202,12 +232,17 @@ final class ProfileViewModel: ObservableObject {
     }
 
     //Prepare Profile Editing
-
     func prepareProfileEditing(profile: UserProfile) {
 
         name = profile.name
         username = profile.username
         bio = profile.bio
+
+        // Reset temporary profile picture state.
+
+        selectedImageData = nil
+        removeExistingImage = false
+        isUploadingImage = false
 
         usernameAvailable = true
         errorMessage = ""
@@ -215,7 +250,6 @@ final class ProfileViewModel: ObservableObject {
     }
 
     //Update Profile
-
     func updateProfile() async -> Bool {
 
         guard canSave else {
@@ -226,22 +260,65 @@ final class ProfileViewModel: ObservableObject {
         errorMessage = ""
 
         defer {
+
             isSaving = false
+            isUploadingImage = false
+
         }
 
+        var updatedImageURL: String?
+
+        var shouldUpdateImage = false
+
         do {
+
+            // Upload a newly selected profile picture.
+
+            if let imageData = selectedImageData {
+
+                isUploadingImage = true
+
+                updatedImageURL = try await profileImageService
+                    .uploadProfileImage(imageData)
+
+                isUploadingImage = false
+
+                shouldUpdateImage = true
+
+            } else if removeExistingImage {
+
+                // Remove the image URL from Firestore.
+
+                shouldUpdateImage = true
+
+            }
+
+            // Update the profile and username reservation.
 
             try await profileService.updateProfile(
                 name: name,
                 username: normalisedUsername,
-                bio: bio
+                bio: bio,
+                profileImageURL: updatedImageURL,
+                shouldUpdateImage: shouldUpdateImage
             )
+
+            // Delete the stored photograph after Firestore
+            // has successfully removed its reference.
+
+            if removeExistingImage && selectedImageData == nil {
+
+                try await profileImageService
+                    .deleteProfileImage()
+
+            }
 
             return true
 
         } catch {
 
             errorMessage = error.localizedDescription
+
             usernameAvailable = nil
 
             return false
@@ -249,5 +326,6 @@ final class ProfileViewModel: ObservableObject {
         }
 
     }
+
 
 }

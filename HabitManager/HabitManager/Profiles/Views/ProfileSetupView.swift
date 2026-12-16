@@ -88,27 +88,35 @@ struct ProfileSetupView: View {
 
        }
        //Header
-       private var header: some View {
-           VStack(spacing: 12) {
-               Image(systemName: "person.crop.circle.fill")
-                   .font(.system(size: 80))
-                   .foregroundStyle(.green)
+       
+    private var header: some View {
 
-               Text("Create your profile")
-                   .font(.largeTitle)
-                   .fontWeight(.bold)
-                   .multilineTextAlignment(.center)
+        VStack(spacing: 12) {
 
-               Text(
-                   "Let's personalise your HabitManager experience."
-               )
-               .foregroundStyle(.secondary)
-               .multilineTextAlignment(.center)
+            Text("Create your profile")
+                .font(.largeTitle)
+                .fontWeight(.bold)
+                .multilineTextAlignment(.center)
 
-           }
-           .padding(.vertical, 20)
+            Text(
+                "Let's personalise your HabitManager experience."
+            )
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
 
-       }
+            ProfileImagePicker(
+                imageData: $viewModel.selectedImageData,
+                removeExistingImage: $viewModel.removeExistingImage,
+                existingImageURL: nil
+            )
+            .disabled(viewModel.isSaving)
+            .padding(.top, 12)
+
+        }
+        .padding(.vertical, 20)
+
+    }
+
        //Name
        private var nameSection: some View {
 
@@ -321,6 +329,13 @@ struct ProfileSetupView: View {
 
                        ProgressView()
                            .tint(.white)
+
+                       Text(
+                           viewModel.isUploadingImage
+                           ? "Uploading photo..."
+                           : "Creating profile..."
+                       )
+                       .fontWeight(.medium)
 
                    } else {
 
