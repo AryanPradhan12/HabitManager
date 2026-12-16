@@ -13,7 +13,7 @@ import FirebaseFirestore
 //Profile Errors
 
 enum ProfileError: LocalizedError {
-
+    case accountMismatch
     case noAuthenticatedUser
     case invalidUsername(String)
     case usernameTaken
@@ -27,6 +27,9 @@ enum ProfileError: LocalizedError {
     var errorDescription: String? {
 
         switch self {
+        case .accountMismatch:
+
+            return "The authenticated account has changed."
 
         case .noAuthenticatedUser:
             return "No authenticated user was found."
@@ -99,24 +102,43 @@ final class ProfileService {
 
     }
 
-    //Retrieve Profile
+    // Retrieve a profile from Firestore.
 
     func fetchProfile(
-        uid: String
+        uid: String,
+        serverOnly: Bool = false
     ) async throws -> UserProfile {
 
-        let snapshot = try await db
+        let reference = db
             .collection("profiles")
             .document(uid)
-            .getDocument()
+
+        let snapshot: DocumentSnapshot
+
+        // Recovery operations must retrieve confirmed server data.
+
+        if serverOnly {
+
+            snapshot = try await reference.getDocument(
+                source: .server
+            )
+
+        } else {
+
+            snapshot = try await reference.getDocument()
+
+        }
 
         guard snapshot.exists else {
+
             throw ProfileError.profileNotFound
+
         }
 
         return try snapshot.data(as: UserProfile.self)
 
     }
+
 
     //Create Profile
 
@@ -124,10 +146,16 @@ final class ProfileService {
         name: String,
         username: String,
         bio: String,
-        profileImageURL: String? = nil
+        profileImageURL: String? = nil,
+        expectedUID: String? = nil
     ) async throws {
 
         let uid = try authenticatedUID()
+
+        if let expectedUID, uid != expectedUID {
+            
+            throw ProfileError.accountMismatch
+        }
 
         let name = name.trimmingCharacters(
             in: .whitespacesAndNewlines
@@ -244,10 +272,17 @@ final class ProfileService {
         username: String,
         bio: String,
         profileImageURL: String? = nil,
-        shouldUpdateImage: Bool = false
+        shouldUpdateImage: Bool = false,
+        expectedUID: String? = nil
     ) async throws {
 
         let uid = try authenticatedUID()
+
+            if let expectedUID, uid != expectedUID {
+
+                throw ProfileError.accountMismatch
+
+            }
 
         let name = name.trimmingCharacters(
             in: .whitespacesAndNewlines

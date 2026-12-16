@@ -14,6 +14,7 @@ import FirebaseFirestore
 import GoogleSignIn
 import AuthenticationServices
 
+
 //Account Deletion Errors
 
 enum AccountDeletionError: LocalizedError {
@@ -73,6 +74,9 @@ enum AccountDeletionError: LocalizedError {
 
 @MainActor
 final class AccountDeletionService {
+    private let profileImageService = ProfileImageService()
+
+    private let recoveryService = AccountDeletionRecoveryService()
 
     //Google Account Deletion
 
@@ -119,20 +123,34 @@ final class AccountDeletionService {
             accessToken: result.user.accessToken.tokenString
 
         )
-
-        //Verify the user's identity.
+       
+        // Verify the user's identity.
 
         _ = try await user.reauthenticate(with: credential)
 
         try verifyCurrentUser(user.uid)
 
-        //Revoke Google access.
+        // Persist the account deletion request before
+        // revoking access or deleting associated data.
+
+        try await recoveryService.markDeletionPending(
+            uid: user.uid
+        )
+
+        print("[Account Deletion] Pending deletion recorded")
+
+        try verifyCurrentUser(user.uid)
+
+        // Revoke Google access.
 
         try await GIDSignIn.sharedInstance.disconnect()
 
-        //Delete Firestore and Firebase Authentication data.
+        try verifyCurrentUser(user.uid)
+
+        // Delete Storage, Firestore and Authentication data.
 
         try await deleteUserData(user)
+
 
     }
 
@@ -192,9 +210,24 @@ final class AccountDeletionService {
                 with: credential
             )
 
+            
             print("[Apple Deletion] Reauthentication successful")
 
             try verifyCurrentUser(user.uid)
+
+            // Persist the account deletion request before
+            // revoking Apple credentials or deleting user data.
+
+            try await recoveryService.markDeletionPending(
+                uid: user.uid
+            )
+
+            print("[Apple Deletion] Pending deletion recorded")
+
+            try verifyCurrentUser(user.uid)
+
+            // Credential Revocation
+
 
             //Credential Revocation
 
@@ -236,13 +269,31 @@ final class AccountDeletionService {
 
     //Delete User Data
 
+    
     private func deleteUserData(
         _ user: FirebaseAuth.User
     ) async throws {
 
-        try verifyCurrentUser(user.uid)
-
         let uid = user.uid
+
+        // Verify that the authenticated account has not changed.
+
+        try verifyCurrentUser(uid)
+
+        // Delete the user's profile picture from Firebase Storage.
+        // Accounts without a profile picture are also supported.
+
+        print("[Account Deletion] Deleting profile picture")
+
+        try await profileImageService.deleteAllProfileImages(
+            expectedUID: uid
+        )
+
+        print("[Account Deletion] Profile picture deleted")
+
+        // Verify the authenticated account before deleting Firestore data.
+
+        try verifyCurrentUser(uid)
 
         let db = Firestore.firestore()
 
@@ -256,16 +307,21 @@ final class AccountDeletionService {
 
         let usernames = db.collection("usernames")
 
-        //Delete all associated Firestore documents
-        //Within a single atomic transaction.
+        // Delete all associated Firestore documents
+        // within a single atomic transaction.
 
         _ = try await db.runTransaction {
+
             transaction, errorPointer in
 
             do {
 
                 let profileSnapshot = try transaction
                     .getDocument(profileRef)
+                let userSnapshot = try transaction
+                    .getDocument(userRef)
+
+                // Check whether the user has completed profile setup.
 
                 if profileSnapshot.exists {
 
@@ -278,8 +334,8 @@ final class AccountDeletionService {
                     let reservation = try transaction
                         .getDocument(usernameRef)
 
-                    //Only delete a username reservation
-                    //Belonging to this account.
+                    // Only delete a username reservation
+                    // belonging to this account.
 
                     if reservation.exists {
 
@@ -290,28 +346,32 @@ final class AccountDeletionService {
                                 .invalidUsernameReservation
 
                         }
+                        // Delete the private account document only if it exists.
 
-                        transaction.deleteDocument(
-                            usernameRef
-                        )
+                        if userSnapshot.exists {
+
+                            transaction.deleteDocument(userRef)
+
+                        }
 
                     }
 
-                    //Delete the public profile.
+                    // Delete the public profile.
 
-                    transaction.deleteDocument(
-                        profileRef
-                    )
+                    transaction.deleteDocument(profileRef)
 
                 }
 
-                //Delete the private account document.
+                // Delete the private account document,
+                // even if profile onboarding was never completed.
 
                 transaction.deleteDocument(userRef)
 
                 return nil
 
             } catch {
+
+                // Abort the transaction if an operation fails.
 
                 errorPointer?.pointee = error as NSError
 
@@ -323,9 +383,11 @@ final class AccountDeletionService {
 
         print("[Account Deletion] Firestore data deleted")
 
+        // Verify the authenticated account before deleting it.
+
         try verifyCurrentUser(uid)
 
-        //Delete the Firebase Authentication account.
+        // Delete the Firebase Authentication account.
 
         try await user.delete()
 

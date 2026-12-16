@@ -15,6 +15,7 @@ struct ProfileSetupView: View {
        let user: AppUser
 
        @State private var hasPrepared = false
+    @State private var showDeleteAccount = false
 
        var body: some View {
 
@@ -38,11 +39,24 @@ struct ProfileSetupView: View {
 
                        signOutButton
 
+                       deleteAccountButton
                    }
                    .padding(24)
 
                }
                .scrollDismissesKeyboard(.interactively)
+
+           }
+           
+           .sheet(isPresented: $showDeleteAccount) {
+
+               NavigationStack {
+
+                   DeleteAccountView()
+
+               }
+               .environmentObject(auth)
+               .interactiveDismissDisabled(auth.isDeletingAccount)
 
            }
            .onAppear {
@@ -103,14 +117,16 @@ struct ProfileSetupView: View {
             )
             .foregroundStyle(.secondary)
             .multilineTextAlignment(.center)
-
+            
             ProfileImagePicker(
                 imageData: $viewModel.selectedImageData,
                 removeExistingImage: $viewModel.removeExistingImage,
-                existingImageURL: nil
+                existingImageURL: nil,
+                isProcessing: $viewModel.isProcessingImage
             )
             .disabled(viewModel.isSaving)
             .padding(.top, 12)
+
 
         }
         .padding(.vertical, 20)
@@ -362,15 +378,47 @@ struct ProfileSetupView: View {
 
        }
        //Sign Out
-       private var signOutButton: some View {
+   private var signOutButton: some View {
 
-           Button("Sign out", role: .destructive) {
+        Button("Sign out", role: .destructive) {
 
-               auth.logout()
+            auth.logout()
 
-           }
-           .font(.subheadline)
-           .disabled(viewModel.isSaving)
+        }
+        .font(.subheadline)
+        .disabled(
+            viewModel.isSaving
+            || viewModel.isProcessingImage
+            || auth.isDeletingAccount
+        )
 
-       }
+    }
+
+    
+    // Account Deletion
+
+    private var deleteAccountButton: some View {
+
+        Button(role: .destructive) {
+
+            showDeleteAccount = true
+
+        } label: {
+
+            Text("Delete Account")
+                .font(.footnote)
+                .fontWeight(.medium)
+                .foregroundStyle(.red)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+
+        }
+        .disabled(
+            viewModel.isSaving
+            || viewModel.isProcessingImage
+            || auth.isDeletingAccount
+        )
+
+    }
+
 }

@@ -7,6 +7,7 @@
 
 
 import SwiftUI
+import FirebaseAuth
 
 struct ContentView: View {
 
@@ -18,11 +19,16 @@ struct ContentView: View {
 
             if auth.isLoading {
 
-                ProgressView("Loading HabitManager...")
+                ProgressView()
 
             } else if auth.userSession == nil {
 
                 LoginView()
+
+            } else if auth.hasPendingDeletion {
+
+                AccountDeletionRecoveryView()
+                    .id(auth.userSession?.uid)
 
             } else if let user = auth.currentUser {
 
@@ -44,9 +50,11 @@ struct ContentView: View {
             }
 
         }
+
         .environmentObject(auth)
 
     }
+
 
     //Profile Loading Error
 

@@ -24,12 +24,14 @@ final class AuthViewModel: ObservableObject {
     @Published private(set) var currentUser: AppUser?
     @Published private(set) var isLoading = true
     @Published private(set) var isSigningIn = false
+    @Published private(set) var hasPendingDeletion = false
     @Published private(set) var isDeletingAccount = false
     @Published var errorMessage = ""
     //Private Properties
     private var currentNonce: String?
     private var authHandle: AuthStateDidChangeListenerHandle?
     private var sessionVersion = 0
+    private let deletionRecoveryService = AccountDeletionRecoveryService()
     private let accountDeletionService = AccountDeletionService()
     //Initialisation
 
@@ -46,36 +48,69 @@ final class AuthViewModel: ObservableObject {
 
     }
 
-    //Session Management
+    // Session Management
 
     private func refreshSession() async {
+
         guard !isDeletingAccount else {
+
             return
+
         }
+
         sessionVersion += 1
+
         let version = sessionVersion
 
         let session = Auth.auth().currentUser
 
         userSession = session
         currentUser = nil
+        hasPendingDeletion = false
         isLoading = true
+        errorMessage = ""
 
         guard let session else {
 
             isLoading = false
+
             return
 
         }
 
         do {
 
+            // Check for an unfinished account deletion before
+            // loading or recreating the private user document.
+
+            let pendingDeletion = try await deletionRecoveryService
+                .hasPendingDeletion(uid: session.uid)
+
+            guard version == sessionVersion,
+                  Auth.auth().currentUser?.uid == session.uid else {
+
+                return
+
+            }
+
+            if pendingDeletion {
+
+                hasPendingDeletion = true
+                isLoading = false
+
+                return
+
+            }
+
+            // Only load the profile if no deletion is pending.
+
             let profile = try await loadOrCreateUser(session)
 
             guard version == sessionVersion,
-                  Auth.auth().currentUser?.uid == session.uid
-            else {
+                  Auth.auth().currentUser?.uid == session.uid else {
+
                 return
+
             }
 
             currentUser = profile
@@ -85,10 +120,14 @@ final class AuthViewModel: ObservableObject {
         } catch {
 
             guard version == sessionVersion,
-                  Auth.auth().currentUser?.uid == session.uid
-            else {
+                  Auth.auth().currentUser?.uid == session.uid else {
+
                 return
+
             }
+
+            // Do not recreate a profile when the deletion
+            // status cannot be verified.
 
             errorMessage = error.localizedDescription
             isLoading = false
@@ -97,58 +136,104 @@ final class AuthViewModel: ObservableObject {
 
     }
     
-    
-    //Google Account Deletion
+    // Google Account Deletion
 
     func deleteGoogleAccount() async throws {
 
-        guard !isDeletingAccount else { return }
+        guard !isDeletingAccount else {
+
+            return
+
+        }
 
         isDeletingAccount = true
+
         sessionVersion += 1
 
         defer {
+
             isDeletingAccount = false
+
         }
 
-        try await accountDeletionService.deleteGoogleAccount()
+        do {
 
-        completeAccountDeletion()
+            try await accountDeletionService
+                .deleteGoogleAccount()
+
+            completeAccountDeletion()
+
+        } catch {
+
+            let originalError = error
+
+            // Refresh the session to detect whether a persistent
+            // deletion request was created before the failure.
+
+            isDeletingAccount = false
+
+            await refreshSession()
+
+            errorMessage = originalError.localizedDescription
+
+            throw originalError
+
+        }
 
     }
 
-    //Apple Account Deletion
+    // Apple Account Deletion
 
     func deleteAppleAccount(
-
         authorization: ASAuthorization,
-
         nonce: String
-
     ) async throws {
 
-        guard !isDeletingAccount else { return }
+        guard !isDeletingAccount else {
+
+            return
+
+        }
 
         isDeletingAccount = true
+
         sessionVersion += 1
 
         defer {
+
             isDeletingAccount = false
+
         }
 
-        try await accountDeletionService.deleteAppleAccount(
+        do {
 
-            authorization: authorization,
+            try await accountDeletionService.deleteAppleAccount(
+                authorization: authorization,
+                nonce: nonce
+            )
 
-            nonce: nonce
+            completeAccountDeletion()
 
-        )
+        } catch {
 
-        completeAccountDeletion()
+            let originalError = error
+
+            // Detect whether account deletion was interrupted
+            // after its persistent record was created.
+
+            isDeletingAccount = false
+
+            await refreshSession()
+
+            errorMessage = originalError.localizedDescription
+
+            throw originalError
+
+        }
 
     }
 
-    //Complete Account Deletion
+    // Complete Account Deletion
 
     private func completeAccountDeletion() {
 
@@ -160,12 +245,15 @@ final class AuthViewModel: ObservableObject {
         userSession = nil
         currentNonce = nil
 
+        hasPendingDeletion = false
+
         errorMessage = ""
 
         isSigningIn = false
         isLoading = false
 
     }
+
 
 
     //Google Sign-In
@@ -421,6 +509,7 @@ final class AuthViewModel: ObservableObject {
 
             currentUser = nil
             userSession = nil
+            hasPendingDeletion = false
             errorMessage = ""
             isLoading = false
 

@@ -7,6 +7,7 @@
 
 import Foundation
 import Combine
+import FirebaseAuth
 
 @MainActor
 final class ProfileViewModel: ObservableObject {
@@ -20,6 +21,7 @@ final class ProfileViewModel: ObservableObject {
     @Published var removeExistingImage = false
     @Published private(set) var isUploadingImage = false
     @Published private(set) var profile: UserProfile?
+    @Published var isProcessingImage = false
 
     @Published private(set) var isLoading = false
     @Published private(set) var isSaving = false
@@ -35,6 +37,10 @@ final class ProfileViewModel: ObservableObject {
     private let profileImageService = ProfileImageService()
 
     private var usernameCheckVersion = 0
+    
+    private var pendingImageURL: String?
+    private var pendingImageData: Data?
+    private var pendingImageUID: String?
 
     //Computed Properties
 
@@ -46,21 +52,24 @@ final class ProfileViewModel: ObservableObject {
         UsernameValidator.validate(username)
     }
 
+    
     var canSave: Bool {
 
         let trimmedName = name.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
-
         return !trimmedName.isEmpty
             && trimmedName.count <= 50
             && bio.count <= 150
             && usernameValidationError == nil
             && usernameAvailable == true
             && !isCheckingUsername
+            && !isProcessingImage
+            && !isUploadingImage
             && !isSaving
 
     }
+
 
     //Prepare Profile Setup
 
@@ -81,6 +90,7 @@ final class ProfileViewModel: ObservableObject {
 
         usernameAvailable = nil
         errorMessage = ""
+        isProcessingImage = false
 
     }
 
@@ -150,11 +160,23 @@ final class ProfileViewModel: ObservableObject {
 
     }
 
-    //Create Profile
+    // Create Profile
+
     func createProfile() async -> Bool {
 
         guard canSave else {
+
             return false
+
+        }
+
+        guard let uid = Auth.auth().currentUser?.uid else {
+
+            errorMessage = ProfileError.noAuthenticatedUser
+                .localizedDescription
+
+            return false
+
         }
 
         isSaving = true
@@ -167,39 +189,109 @@ final class ProfileViewModel: ObservableObject {
 
         }
 
+        // Capture the intended profile details before asynchronous operations.
+
+        let requestedName = name.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        let requestedUsername = normalisedUsername
+
+        let requestedBio = bio.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        let requestedImageData = selectedImageData
+
         var uploadedImageURL: String?
+
+        var attemptedProfileCreation = false
 
         do {
 
-            // Upload the optional profile picture.
+            // Upload or reuse the optional profile picture.
 
-            if let imageData = selectedImageData {
+            if let imageData = requestedImageData {
 
-                isUploadingImage = true
-
-                uploadedImageURL = try await profileImageService
-                    .uploadProfileImage(imageData)
-
-                isUploadingImage = false
+                uploadedImageURL = try await uploadOrReuseImage(
+                    imageData,
+                    uid: uid
+                )
 
             }
 
-            // Create the profile and reserve the username.
+            try verifyCurrentUser(uid)
+
+            attemptedProfileCreation = true
+
+            // Create the profile and reserve the username atomically.
 
             try await profileService.createProfile(
-                name: name,
-                username: normalisedUsername,
-                bio: bio,
-                profileImageURL: uploadedImageURL
+                name: requestedName,
+                username: requestedUsername,
+                bio: requestedBio,
+                profileImageURL: uploadedImageURL,
+                expectedUID: uid
             )
+
+            try verifyCurrentUser(uid)
+
+            clearPendingUpload()
 
             return true
 
         } catch {
 
-            errorMessage = error.localizedDescription
+            let originalError = error
 
-            usernameAvailable = nil
+            // The transaction may have committed before
+            // the application received its response.
+
+            if attemptedProfileCreation {
+
+                do {
+
+                    try verifyCurrentUser(uid)
+
+                    let savedProfile = try await profileService
+                        .fetchProfile(
+                            uid: uid,
+                            serverOnly: true
+                        )
+
+                    try verifyCurrentUser(uid)
+
+                    // A profile already exists. The creation
+                    // transaction also completed onboarding.
+
+                    profile = savedProfile
+
+                    clearPendingUpload()
+
+                    return true
+
+                } catch {
+
+                    // Preserve the uploaded photograph when
+                    // the server state cannot be confirmed.
+
+                    print(
+                        "[Profile Recovery] Creation not confirmed:",
+                        error.localizedDescription
+                    )
+
+                }
+
+            }
+
+            errorMessage = originalError.localizedDescription
+
+            if let profileError = originalError as? ProfileError,
+               case .usernameTaken = profileError {
+
+                usernameAvailable = false
+
+            }
 
             return false
 
@@ -231,29 +323,48 @@ final class ProfileViewModel: ObservableObject {
 
     }
 
-    //Prepare Profile Editing
+    // Prepare Profile Editing
+
     func prepareProfileEditing(profile: UserProfile) {
+
+        // Retain the original profile information.
+
+        self.profile = profile
 
         name = profile.name
         username = profile.username
         bio = profile.bio
 
-        // Reset temporary profile picture state.
+        // Reset temporary image state.
 
         selectedImageData = nil
         removeExistingImage = false
         isUploadingImage = false
+        isProcessingImage = false
+
+        clearPendingUpload()
 
         usernameAvailable = true
         errorMessage = ""
 
     }
-
-    //Update Profile
+    
+    // Update Profile
     func updateProfile() async -> Bool {
 
         guard canSave else {
+
             return false
+
+        }
+
+        guard let uid = Auth.auth().currentUser?.uid else {
+
+            errorMessage = ProfileError.noAuthenticatedUser
+                .localizedDescription
+
+            return false
+
         }
 
         isSaving = true
@@ -266,60 +377,142 @@ final class ProfileViewModel: ObservableObject {
 
         }
 
+        // Capture the intended changes before asynchronous operations.
+
+        let requestedName = name.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        let requestedUsername = normalisedUsername
+
+        let requestedBio = bio.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        let requestedImageData = selectedImageData
+
+        let requestedRemoval = removeExistingImage
+
         var updatedImageURL: String?
 
         var shouldUpdateImage = false
 
+        var attemptedProfileUpdate = false
+
         do {
 
-            // Upload a newly selected profile picture.
+            // Retrieve the current profile directly from the server.
 
-            if let imageData = selectedImageData {
+            let existingProfile = try await profileService
+                .fetchProfile(
+                    uid: uid,
+                    serverOnly: true
+                )
 
-                isUploadingImage = true
+            try verifyCurrentUser(uid)
 
-                updatedImageURL = try await profileImageService
-                    .uploadProfileImage(imageData)
+            updatedImageURL = existingProfile.profileImageURL
 
-                isUploadingImage = false
+            // Upload a replacement without overwriting the original.
+
+            if let imageData = requestedImageData {
+
+                updatedImageURL = try await uploadOrReuseImage(
+                    imageData,
+                    uid: uid
+                )
 
                 shouldUpdateImage = true
 
-            } else if removeExistingImage {
+            } else if requestedRemoval {
 
-                // Remove the image URL from Firestore.
+                updatedImageURL = nil
 
                 shouldUpdateImage = true
 
             }
 
-            // Update the profile and username reservation.
+            try verifyCurrentUser(uid)
+
+            attemptedProfileUpdate = true
+
+            // Save the profile changes atomically in Firestore.
 
             try await profileService.updateProfile(
-                name: name,
-                username: normalisedUsername,
-                bio: bio,
+                name: requestedName,
+                username: requestedUsername,
+                bio: requestedBio,
                 profileImageURL: updatedImageURL,
-                shouldUpdateImage: shouldUpdateImage
+                shouldUpdateImage: shouldUpdateImage,
+                expectedUID: uid
             )
 
-            // Delete the stored photograph after Firestore
-            // has successfully removed its reference.
+            try verifyCurrentUser(uid)
 
-            if removeExistingImage && selectedImageData == nil {
-
-                try await profileImageService
-                    .deleteProfileImage()
-
-            }
+            clearPendingUpload()
 
             return true
 
         } catch {
 
-            errorMessage = error.localizedDescription
+            let originalError = error
 
-            usernameAvailable = nil
+            // Check whether the requested changes were
+            // committed despite the reported error.
+
+            if attemptedProfileUpdate {
+
+                do {
+
+                    try verifyCurrentUser(uid)
+
+                    let savedProfile = try await profileService
+                        .fetchProfile(
+                            uid: uid,
+                            serverOnly: true
+                        )
+
+                    try verifyCurrentUser(uid)
+
+                    let detailsMatch = profileMatches(
+                        savedProfile,
+                        name: requestedName,
+                        username: requestedUsername,
+                        bio: requestedBio,
+                        imageURL: shouldUpdateImage
+                            ? updatedImageURL
+                            : savedProfile.profileImageURL
+                    )
+
+                    if detailsMatch {
+
+                        profile = savedProfile
+
+                        clearPendingUpload()
+
+                        return true
+
+                    }
+
+                } catch {
+
+                    print(
+                        "[Profile Recovery] Update not confirmed:",
+                        error.localizedDescription
+                    )
+
+                }
+
+            }
+
+            errorMessage = originalError.localizedDescription
+
+            if let profileError = originalError as? ProfileError,
+               case .usernameTaken = profileError {
+
+                usernameAvailable = false
+
+            }
 
             return false
 
@@ -327,5 +520,86 @@ final class ProfileViewModel: ObservableObject {
 
     }
 
+    // Verify that the operation still belongs to the same account.
+
+    private func verifyCurrentUser(
+        _ uid: String
+    ) throws {
+
+        guard Auth.auth().currentUser?.uid == uid else {
+
+            throw ProfileError.accountMismatch
+
+        }
+
+    }
+
+    // Upload a photograph or reuse a previous successful upload.
+
+    private func uploadOrReuseImage(
+        _ imageData: Data,
+        uid: String
+    ) async throws -> String {
+
+        try verifyCurrentUser(uid)
+
+        if pendingImageData == imageData,
+           pendingImageUID == uid,
+           let pendingImageURL {
+
+            return pendingImageURL
+
+        }
+
+        isUploadingImage = true
+
+        defer {
+
+            isUploadingImage = false
+
+        }
+
+        let imageURL = try await profileImageService
+            .uploadVersionedProfileImage(
+                imageData,
+                expectedUID: uid
+            )
+
+        try verifyCurrentUser(uid)
+
+        pendingImageURL = imageURL
+        pendingImageData = imageData
+        pendingImageUID = uid
+
+        return imageURL
+
+    }
+
+    // Clear the temporary upload information.
+
+    private func clearPendingUpload() {
+
+        pendingImageURL = nil
+        pendingImageData = nil
+        pendingImageUID = nil
+
+    }
+
+    // Check whether the server contains the intended profile changes.
+
+    private func profileMatches(
+        _ savedProfile: UserProfile,
+        name: String,
+        username: String,
+        bio: String,
+        imageURL: String?
+    ) -> Bool {
+
+        return savedProfile.name == name
+            && savedProfile.username == username
+            && savedProfile.bio == bio
+            && savedProfile.profileImageURL == imageURL
+
+    }
 
 }

@@ -19,7 +19,7 @@ struct ProfileImagePicker: View {
 
     @State private var selectedItem: PhotosPickerItem?
 
-    @State private var isProcessing = false
+    @Binding var isProcessing: Bool
 
     @State private var errorMessage = ""
 
@@ -29,11 +29,28 @@ struct ProfileImagePicker: View {
 
             profileImage
 
+            
             PhotosPicker(
-                selection: $selectedItem,
+                selection: Binding(
+                    get: {
+                        selectedItem
+                    },
+                    set: { newItem in
+
+                        // Disable saving immediately when a new
+                        // photograph is selected.
+
+                        if newItem != selectedItem {
+
+                            isProcessing = newItem != nil
+                            selectedItem = newItem
+
+                        }
+
+                    }
+                ),
                 matching: .images
             ) {
-
                 Text(hasImage
                      ? "Change photo"
                      : "Add profile photo")
@@ -156,7 +173,11 @@ struct ProfileImagePicker: View {
     private func processSelectedImage() async {
 
         guard let item = selectedItem else {
+
+            isProcessing = false
+
             return
+
         }
 
         isProcessing = true
@@ -164,13 +185,20 @@ struct ProfileImagePicker: View {
 
         defer {
 
+            // Only reset the processing state if this
+            // task still belongs to the selected image.
+
             if selectedItem == item {
+
                 isProcessing = false
+
             }
 
         }
 
         do {
+
+            // Retrieve the selected photograph.
 
             guard let data = try await item.loadTransferable(
                 type: Data.self
@@ -182,12 +210,20 @@ struct ProfileImagePicker: View {
 
             try Task.checkCancellation()
 
-            let processedData = try ImageProcessor
-                .processImage(data)
+            // Resize and compress the photograph.
+
+            let processedData = try ImageProcessor.processImage(
+                data
+            )
+
+            // Prevent cancelled or outdated tasks from
+            // replacing the currently selected photograph.
 
             guard selectedItem == item,
                   !Task.isCancelled else {
+
                 return
+
             }
 
             imageData = processedData
@@ -196,13 +232,15 @@ struct ProfileImagePicker: View {
 
         } catch is CancellationError {
 
-            // Ignore cancelled image selections.
+            // The image processing task was cancelled.
 
         } catch {
 
             guard selectedItem == item,
                   !Task.isCancelled else {
+
                 return
+
             }
 
             errorMessage = error.localizedDescription
@@ -210,6 +248,7 @@ struct ProfileImagePicker: View {
         }
 
     }
+
 
 }
 

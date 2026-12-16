@@ -114,6 +114,7 @@ struct EditProfileView: View {
     }
 
     
+    
     // Profile Picture
 
     private var profileImageSection: some View {
@@ -123,7 +124,8 @@ struct EditProfileView: View {
             ProfileImagePicker(
                 imageData: $viewModel.selectedImageData,
                 removeExistingImage: $viewModel.removeExistingImage,
-                existingImageURL: profile.profileImageURL
+                existingImageURL: profile.profileImageURL,
+                isProcessing: $viewModel.isProcessingImage
             )
             .padding(.vertical, 12)
 
